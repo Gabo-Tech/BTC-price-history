@@ -1,0 +1,76 @@
+name: Publish the static page
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Take the published page and its files
+        run: |
+          set -euo pipefail
+          SRC="https://bitcoin-price-timeline-aazvul.freebuff.site"
+          mkdir -p _site/locales
+          for f in index.html app.js styles.css i18n.js events.js price-data.js favicon.svg favicon-32.png apple-touch-icon.png icon-512.png og-image.png; do
+            curl -fsSL "$SRC/$f" -o "_site/$f"
+          done
+          for code in es pt de nl it ca; do
+            curl -fsSL "$SRC/locales/$code.js" -o "_site/locales/$code.js"
+          done
+
+      - name: Cut the endpoints a static host cannot serve
+        run: |
+          set -euo pipefail
+          cat > guard.html <<'HTML'
+          <script>
+          /* GitHub Pages serves files only: there is no /api here. Keep the last
+             close in the file and leave the wire out, rather than ask a host
+             that cannot answer. */
+          if (/\.github\.io$/.test(location.hostname)) {
+            var realFetch = window.fetch.bind(window);
+            window.fetch = function (input, init) {
+              var u = typeof input === "string" ? input : (input && input.url) || "";
+              if (u.indexOf("/api/") === 0) return Promise.reject(new Error("static host"));
+              return realFetch(input, init);
+            };
+          }
+          </script>
+          HTML
+          awk 'FNR==NR { g = g $0 "\n"; next } /^<script src="app.js"><\/script>$/ { printf "%s", g } { print }' guard.html _site/index.html > _site/index.new
+          mv _site/index.new _site/index.html
+          grep -q realFetch _site/index.html
+          grep -q 'src="app.js"' _site/index.html
+
+      - name: Point the page at this host
+        run: |
+          set -euo pipefail
+          PAGES_BASE="https://$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z').github.io/${GITHUB_REPOSITORY#*/}"
+          sed -i "s|https://bitcoin-price-timeline-aazvul.freebuff.site|$PAGES_BASE|g" _site/index.html
+          touch _site/.nojekyll
+          echo "page: $PAGES_BASE/"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
